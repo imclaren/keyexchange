@@ -148,7 +148,12 @@ Run every test, including the examples, with the following command.
 
 The tests check fixed keys, nonces and ciphertexts that the tests of
 SwiftKeyExchange also check, so that a change which breaks compatibility
-between the two libraries fails here.
+between the two libraries fails here. They cover Curve25519 with SHA-256,
+SHA-384 and SHA-512, and a P-256 key pair whose public keys are given in
+both the Go form and the CryptoKit form. The following command also runs
+them with the race detector, which checks the concurrent use of a `Store`.
+
+    go test -race ./...
 
 ## Limitations
 
@@ -162,26 +167,13 @@ between the two libraries fails here.
   that is more than 50 milliseconds before or after the local clock, so the
   two sides must share a clock, as processes on one machine do, and deliver
   each message promptly. It also prints each refusal to standard output.
-  Its errors for a timestamp ahead of the clock and behind the clock are
-  named the wrong way round, so a timestamp ahead of the clock gives
-  "timestamp in the past error".
-- **Only SHA-256 works with the two ciphers.** The derived key is as long as
-  the hash's digest. AES-GCM accepts keys of 16, 24 or 32 bytes and
-  ChaCha20-Poly1305 accepts 32 bytes, so SHA-384 and SHA-512 make every
-  encryption fail.
-- **Only Curve25519 keys have the same encoding as in SwiftKeyExchange.** Go
-  encodes a NIST P-256 public key in 65 bytes, with a leading byte that
-  CryptoKit's raw representation of 64 bytes leaves out. The tests cover
-  interoperation only for Curve25519.
-- **A `Store` is not safe for concurrent use.** `HKDF` remembers the nonce
-  of its last derivation, and `Encrypt` reads it after deriving the key. Two
-  concurrent calls on one store, or on stores that share one `HKDF`, can
-  return a message with the wrong nonce, which then fails to decrypt.
-- **A short AES-GCM ciphertext causes a panic.** `AESGCM.Decrypt` removes
-  the nonce from the start of the ciphertext without checking its length,
-  so a ciphertext shorter than the nonce panics with "slice bounds out of
-  range". A program that decrypts messages from an untrusted source must
-  check the length first or recover from the panic.
+- **A `Store` is safe for concurrent use only with a stateless KDF.**
+  `Encrypt` and `Decrypt` may be called from several goroutines when the
+  KDF implements `SizedKDF`, as `HKDF` does. A KDF of the caller's own that
+  does not implement it is called through `DeriveKey`, and its safety is
+  the caller's concern. The methods `Reader`, `DeriveKey` and `Next` of
+  `HKDF` keep state, so one `HKDF` must not be used through them from more
+  than one goroutine at a time.
 - **The PEM blocks hold raw keys.** They contain the key bytes, not the
   PKIX or PKCS #8 structures that tools such as OpenSSL expect.
 - **Errors carry little detail.** A failed decryption returns `ErrDecrypt`
@@ -210,11 +202,23 @@ fields. Each value is a byte string in standard base64.
 
 The key of each message is derived by HKDF with the store's hash. The input
 key is the ECDH shared secret, the salt is `KDFNonce` and the info is
-`AdditionalData`. The key is as long as the hash's digest. The message is
-sealed with that key, the AEAD nonce and the additional data.
+`AdditionalData`. The key has the size that the cipher requires, which is
+32 bytes for both AES-GCM (so AES-256) and ChaCha20-Poly1305. For SHA-256
+this is also the size of the hash's digest, so messages are the same as in
+earlier versions. For SHA-384 and SHA-512, the key is the first 32 bytes of
+the HKDF output. Earlier versions derived a key of 48 or 64 bytes for those
+two hashes, which neither cipher accepts, so no message made with them
+exists. A cipher of the caller's own that does not implement `KeySizer`
+receives a key as long as the hash's digest. The message is sealed with
+that key, the AEAD nonce and the additional data.
 
 Public and private keys are passed as the standard base64 encoding of the
-raw key bytes, which for Curve25519 are 32 bytes each. SwiftKeyExchange
+raw key bytes, which for Curve25519 are 32 bytes each. For the NIST curves,
+`PublicKey` writes the uncompressed form, which starts with the byte 0x04
+(65 bytes for P-256). CryptoKit's raw representation leaves that byte out
+(64 bytes for P-256). `SetExternalPublicKey` accepts either form, and
+SwiftKeyExchange does the same, so each side may keep sending the form that
+it sends now. SwiftKeyExchange
 writes `KeyExchangeAEADStore` with the same field names and encodings.
 
 ## Licence

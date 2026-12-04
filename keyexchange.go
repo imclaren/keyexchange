@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"sync"
 )
 
 var ErrMarsal = errors.New("marshal error")
@@ -21,8 +22,9 @@ var ErrDecrypt = errors.New("decrypt error")
 var ErrAdditionalData = errors.New("additional data authentication error")
 var ErrPublicKeyNotSet = errors.New("external public key not set")
 
-// Store stores key exchange variables.
+// Store stores key exchange variables.  Encrypt, Decrypt and the functions that call them are safe for concurrent use when the KDF implements SizedKDF, as HKDF does.
 type Store struct {
+	mu                sync.RWMutex
 	curve             ecdh.Curve
 	hash              func() hash.Hash
 	kdf               KDF
@@ -53,6 +55,16 @@ type KDF interface {
 	DeriveKey(sharedSecret string, hash func() hash.Hash, nonce []byte, additionalData []byte) (b []byte, err error)
 	Reader(sharedSecret string, hash func() hash.Hash, nonce []byte, additionalData []byte) (io.Reader, error)
 	Next(r io.Reader) (b []byte, err error)
+}
+
+// SizedKDF is implemented by a KDF that derives a key of a given size from a nonce that the caller supplies, and that keeps no state between calls.  A Store uses DeriveKeySized when its KDF implements it, so that concurrent calls on the Store, or on stores that share the KDF, do not interfere.
+type SizedKDF interface {
+	DeriveKeySized(sharedSecret string, hash func() hash.Hash, nonce []byte, additionalData []byte, size int) (b []byte, err error)
+}
+
+// KeySizer is implemented by an AEAD that requires a key of one size.  A Store derives a key of that size.  For an AEAD that does not implement it, the Store derives a key as long as the hash's digest.
+type KeySizer interface {
+	KeySize() int
 }
 
 // AEAD is the interface for authenticated encryption with associated data (AEAD) ciphers.
@@ -161,11 +173,15 @@ func (s *Store) PublicKey() string {
 
 // ExternalPublicKey prints the external Elliptic-curve Diffie–Hellman (ECDH) public key for the Store.  We use the ECDH private key and this ECDH ExternalPublicKey to create the SharedSecret for the Store.
 func (s *Store) ExternalPublicKey() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.externalPublicKey
 }
 
 // SharedSecret is the Elliptic-curve Diffie–Hellman (ECDH) sharded secret for the Store.  We use the ECDH private key and the ECDH ExternalPublicKey to create this SharedSecret for the Store.
 func (s *Store) SharedSecret() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.sharedSecret
 }
 
@@ -180,6 +196,8 @@ func (s *Store) X963RepresentationPrivateKey() []byte {
 }
 
 // SetExternalPublicKey sets the externalPublicKey, and uses the ECDH private key and the ECDH ExternalPublicKey to create the SharedSecret for the Store. We only need to call this function if we set the externalPublicKey as an empty string when we created the Store.
+//
+// For the NIST curves, the key may be in the uncompressed form that Go and PublicKey() produce, which starts with the byte 0x04, or in the raw form that Apple CryptoKit's rawRepresentation produces, which leaves that byte out.  ExternalPublicKey() returns the key in the form in which it was given.
 func (s *Store) SetExternalPublicKey(externalPublicKey string) error {
 	if externalPublicKey == "" {
 		return fmt.Errorf("empty key")
@@ -190,9 +208,17 @@ func (s *Store) SetExternalPublicKey(externalPublicKey string) error {
 	if err != nil {
 		return err
 	}
-	ecdhPub, err := s.curve.NewPublicKey([]byte(dec))
+	ecdhPub, err := s.curve.NewPublicKey(dec)
 	if err != nil {
-		return err
+		// Accept the raw form of a NIST public key (x and y without the leading 0x04 byte), which Apple CryptoKit uses.
+		if len(dec) == 0 || len(dec)%2 != 0 {
+			return err
+		}
+		var rawErr error
+		ecdhPub, rawErr = s.curve.NewPublicKey(append([]byte{4}, dec...))
+		if rawErr != nil {
+			return err
+		}
 	}
 
 	// Create ECDH shared secret
@@ -200,6 +226,8 @@ func (s *Store) SetExternalPublicKey(externalPublicKey string) error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.externalPublicKey = externalPublicKey
 	s.sharedSecret = base64.StdEncoding.EncodeToString(b[:])
 	return nil
@@ -225,23 +253,45 @@ func (s *Store) EncryptWithNonces(
 	aeadNonce []byte, // nil for random
 	additionalData []byte,
 ) (v *AEADStore, err error) {
-	if s.sharedSecret == "" {
+	sharedSecret := s.SharedSecret()
+	if sharedSecret == "" {
 		return nil, fmt.Errorf("external public key not set")
 	}
-	key, err := s.kdf.DeriveKey(
-		s.SharedSecret(),
-		s.hash,
-		symmetricKeyNonce,
-		additionalData,
-	)
+	if symmetricKeyNonce == nil {
+		symmetricKeyNonce = make([]byte, s.hash().Size())
+		if _, err := io.ReadFull(rand.Reader, symmetricKeyNonce); err != nil {
+			return nil, ErrDeriveKey
+		}
+	}
+	key, err := s.deriveKey(sharedSecret, symmetricKeyNonce, additionalData)
 	if err != nil {
 		return nil, ErrDeriveKey
 	}
-	v, err = s.aead.Encrypt(key, s.kdf.Nonce(), plaintext, aeadNonce, additionalData)
+	v, err = s.aead.Encrypt(key, symmetricKeyNonce, plaintext, aeadNonce, additionalData)
 	if err != nil {
 		return nil, ErrEncrypt
 	}
 	return v, nil
+}
+
+// deriveKey derives the key of one message.  The key has the AEAD's key size when the AEAD implements KeySizer, and otherwise the size of the hash's digest.  With SHA-256 and either cipher of this package both sizes are 32 bytes, so the key is the same as before the AEAD's key size was taken into account.
+func (s *Store) deriveKey(sharedSecret string, nonce, additionalData []byte) ([]byte, error) {
+	size := s.hash().Size()
+	keySizer, hasKeySize := s.aead.(KeySizer)
+	if hasKeySize {
+		size = keySizer.KeySize()
+	}
+	if kdf, ok := s.kdf.(SizedKDF); ok {
+		return kdf.DeriveKeySized(sharedSecret, s.hash, nonce, additionalData, size)
+	}
+	key, err := s.kdf.DeriveKey(sharedSecret, s.hash, nonce, additionalData)
+	if err != nil {
+		return nil, err
+	}
+	if hasKeySize && len(key) > size {
+		key = key[:size]
+	}
+	return key, nil
 }
 
 // EncodeJSONAndEncryptToJSON JSON is a convenience function that encodes the value to JSON (using the provided additionalData), performs Encrypt(), then encodes the AEADStore as JSON bytes.
@@ -291,15 +341,14 @@ func (s *Store) Decrypt(
 	aeadNonce []byte,
 	additionalData []byte,
 ) (plaintext []byte, err error) {
-	if s.sharedSecret == "" {
+	sharedSecret := s.SharedSecret()
+	if sharedSecret == "" {
 		return nil, ErrPublicKeyNotSet
 	}
-	key, err := s.kdf.DeriveKey(
-		s.SharedSecret(),
-		s.hash,
-		symmetricKeyNonce,
-		additionalData,
-	)
+	if symmetricKeyNonce == nil {
+		return nil, ErrDecrypt
+	}
+	key, err := s.deriveKey(sharedSecret, symmetricKeyNonce, additionalData)
 	if err != nil {
 		return nil, ErrDeriveKey
 	}

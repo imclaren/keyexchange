@@ -8,7 +8,7 @@ import (
 
 // AuthTimestamp converts additionalData ([]byte) into an int64 timestamp,
 // ensures that this timestamp is after the latestTimestamp,
-// and ensures the timestamp is within the last 10 milliseconds
+// and ensures that the timestamp is no more than 50 milliseconds before or after the local clock.
 func AuthTimestamp(additionalData []byte, latestTimestamp int64) (ok bool, ts int64, err error) {
 
 	// Parse int64
@@ -37,9 +37,9 @@ func authTimestampIsValidCheck(ts, latestTimestamp int64) (err error) {
 	delta := time.Now().UTC().UnixMilli() - ts
 	switch {
 	case delta < -50:
-		return fmt.Errorf("timestamp in the past error")
-	case delta > 50:
 		return fmt.Errorf("timestamp in the future error")
+	case delta > 50:
+		return fmt.Errorf("timestamp in the past error")
 	default:
 	}
 

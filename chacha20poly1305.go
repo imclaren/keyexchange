@@ -18,6 +18,11 @@ func NewChaCha20Poly1305() *ChaCha20Poly1305 {
 	return &ChaCha20Poly1305{}
 }
 
+// KeySize returns the size, in bytes, of the key that a Store derives for ChaCha20Poly1305, which is 32 bytes.
+func (c *ChaCha20Poly1305) KeySize() int {
+	return chacha20poly1305.KeySize
+}
+
 // Encrypt encrypts using the symmetricKey, kdfNonce, plaintext, aeadNonce, and additionalData.
 func (c *ChaCha20Poly1305) Encrypt(symmetricKey, kdfNonce, plaintext, aeadNonce, additionalData []byte) (*AEADStore, error) {
 	aead, err := chacha20poly1305.New(symmetricKey)
