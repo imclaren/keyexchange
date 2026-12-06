@@ -1,244 +1,242 @@
 # keyexchange
 
-[![godoc](https://godoc.org/github.com/imclaren/keyexchange?status.svg)](https://godoc.org/github.com/imclaren/keyexchange)
+[![Go Reference](https://pkg.go.dev/badge/github.com/imclaren/keyexchange/v2.svg)](https://pkg.go.dev/github.com/imclaren/keyexchange/v2)
 
-`github.com/imclaren/keyexchange` is a Go library that lets two parties
-agree a shared secret by an elliptic-curve Diffie-Hellman key exchange
-([ECDH](https://en.wikipedia.org/wiki/Diffie%E2%80%93Hellman_key_exchange))
-and then encrypt messages to each other with keys derived from that secret.
-It is built only on the Go standard library and `golang.org/x/crypto`. It
-mirrors the Swift library
+keyexchange is a Go module with which a Go program and a Swift app on
+macOS 12 encrypt the messages that they exchange with post-quantum HPKE
+(RFC 9180). It is a thin layer over the Go standard library's `crypto/hpke`
+and does no cryptography of its own. Its Swift counterpart is
 [imclaren/SwiftKeyExchange](https://github.com/imclaren/SwiftKeyExchange),
-and the two libraries test the same keys, nonces and results.
+and the two produce the same keys and messages. The module path is
+`github.com/imclaren/keyexchange/v2`, and its code is in the `v2` folder.
 
+> **Designed for macOS 12, for older Intel Macs that cannot be upgraded
+> past it.** Apple ended macOS updates for many Intel Macs at macOS 12. On
+> macOS 12, Apple's CryptoKit has no HPKE and no post-quantum algorithm,
+> and Go 1.26 is the last Go that runs there. This module and
+> SwiftKeyExchange give a Swift app and a Go program on such a Mac the same
+> post-quantum encryption, X-Wing in HPKE, that CryptoKit has only from
+> macOS 26.
+>
 > **For new apps, use [vero](https://github.com/imclaren/vero) instead.**
 > vero's native front end talks to its Go worker over a pipe, so the
 > messages never leave the two processes and need no encryption. This
-> library is maintained as an example of how a Go program and a Swift app
-> can encrypt their messages post-quantum on macOS 12, for older Macs that
-> cannot update further.
->
-> **The post-quantum version is [version 2](v2/README.md),**
-> `github.com/imclaren/keyexchange/v2`, which uses HPKE with X-Wing from the
-> Go standard library. The version described below agrees its keys with
-> elliptic curves, which a quantum computer could break, so that messages
-> recorded today could be read later. It is kept unchanged for the programs
-> that already use it, and new code should use version 2.
+> module is maintained as an example of post-quantum encryption between a
+> Go program and a Swift app on macOS 12.
 
 ## Purpose
 
-A Go program and a Swift app that talk over an unencrypted channel, such as
-HTTP or a WebSocket on the local machine, need a way to keep their messages
-private and to detect any change to them. This library gives each side a
-`Store` that holds its own key pair and the other side's public key.
+A Swift app that runs a Go program, and talks to it over a channel such as
+HTTP on the local machine, needs to keep its messages private and to detect
+any change to them. Encryption whose keys are agreed with elliptic curves
+alone can be broken later by whoever records the messages today and has a
+quantum computer then. X-Wing, a key encapsulation mechanism (KEM) that
+combines ML-KEM-768 with X25519, resists that attack, and it stays secure
+as long as either of its two parts does.
 
-- Each side makes a key pair and sends its public key, as a base64 string,
-  to the other side.
-- Each side calls `SetExternalPublicKey` with the other side's public key.
-  Both sides then hold the same shared secret.
-- To send a message, a side calls `Encrypt`. It derives a fresh key for the
-  message from the shared secret with HKDF and a random nonce, and seals the
-  message with an authenticated cipher (AES-GCM or ChaCha20-Poly1305). The
-  result, an `AEADStore`, holds everything that the receiving side needs
-  apart from the shared secret.
-- The receiving side calls `Decrypt` or `DecryptAEADStore`, which derives
-  the same key and opens the message. A message that has been changed fails
-  to open.
+Apple's CryptoKit offers HPKE with five named ciphersuites, one of which
+uses X-Wing. The Go standard library offers the same HPKE. For a Go program
+and a Swift app to talk, they must choose the same KEM, key derivation
+function (KDF) and authenticated cipher (AEAD), and exchange keys in the
+same form. The module gives the following.
 
-Each message carries its own key nonce, so messages can be lost, repeated
-or delivered out of order without affecting the others. The additional
-data of each message is authenticated but not encrypted. The programs that
-use this library put the time of sending in it, and the receiving side
-refuses old or repeated messages with `AuthTimestamp`.
+- `Ciphersuite`, with CryptoKit's five suites under CryptoKit's names, such
+  as `XWingMLKEM768X25519_SHA256_AES_GCM_256`, and any other combination of
+  CryptoKit's KEMs, KDFs and AEADs. `IsPostQuantum` reports whether a suite
+  resists a quantum computer.
+- Key formats that match CryptoKit's representations, which
+  [Format](#format) lists.
+- Sessions, with `NewSender` and `NewRecipient`, in which many messages are
+  encrypted under one encapsulated key, and single messages, with `Seal`
+  and `Open`, each of which has an encapsulated key of its own.
+- `swiftbridge`, the C interface through which SwiftKeyExchange calls the
+  Go standard library on macOS versions whose CryptoKit lacks a feature.
+  It gives HPKE, ML-KEM, SHA-3 and compressed NIST-curve keys.
 
-The library is used by the Go programs that
-[imclaren/SwiftPollManager](https://github.com/imclaren/SwiftPollManager)
-and [imclaren/SwiftStreamManager](https://github.com/imclaren/SwiftStreamManager)
-run inside macOS apps.
+Every operation calls `crypto/hpke`, `crypto/mlkem`, `crypto/sha3` or
+`crypto/elliptic`. The module only names the suites and passes the bytes.
 
 ## When to use it and when not to
 
 Use it when all of the following are true:
 
-- one side is written in Go and the other uses SwiftKeyExchange, or both
-  use this library;
-- the two sides can exchange public keys over a channel that an attacker
-  cannot alter, such as a command-line argument and standard output between
-  a parent process and its child;
-- some messages may be lost or reordered, and each message must still open
-  on its own.
+- a Go program exchanges encrypted messages with a Swift app that uses
+  SwiftKeyExchange or CryptoKit's HPKE;
+- the app or the program must run on macOS 12, or on any version earlier
+  than macOS 26, on which CryptoKit has no post-quantum KEM;
+- the recipient's public key reaches the sender over a channel that an
+  attacker cannot alter, such as a pipe or the standard input of a child
+  process.
 
 Do not use it in these cases:
 
-- **The public keys cross an untrusted network.** The exchange does not
-  prove who holds the other key, so a party who can replace the keys in
-  transit can read and alter every message. Use TLS or another protocol
-  that authenticates the keys.
-- **A standard protocol is required.** The construction is the author's
-  own. It is not HPKE (RFC 9180), and it has not been audited.
-- **The messages are large files.** Each message is sealed whole in memory
-  and sent as base64 inside JSON.
-
-### Why the library does not use HPKE
-
-When the library was written, HPKE was in beta in Apple's CryptoKit, and
-neither the Go standard library nor `golang.org/x/crypto` had an
-implementation. HPKE, as CryptoKit provides it, also opens the messages
-of a session in sequence, so a lost or dropped message breaks every later
-one.
-The author's use of this library, in SwiftPollManager and
-SwiftStreamManager, requires that some messages can be lost.
-
-`HPKEStore` in this library is an experiment in the same direction. It
-derives a sequence of keys from one HKDF stream in each direction, so the
-two sides must stay in step. It is not RFC 9180 HPKE, and SwiftKeyExchange
-has no counterpart to it.
-
-Both CryptoKit and the Go standard library now have HPKE, and version 2 of
-this library and of SwiftKeyExchange uses it. A channel that loses
-messages sends each message in an HPKE session of its own.
+- **The two programs can talk over a pipe.** Use vero, in which the
+  messages do not need encryption.
+- **Both sides are Go.** Use `crypto/hpke` directly.
+- **The app requires macOS 26 or later.** CryptoKit has X-Wing itself, and
+  the Go program can use `crypto/hpke` directly with the same suite.
+- **The public keys cross an untrusted network without authentication.**
+  HPKE's base mode does not prove who holds the recipient's key, so a party
+  who can replace the key in transit can read every message. Deliver the
+  key over a channel that authenticates it, such as TLS.
+- **The app and the program share a secret already.** A program that
+  receives a random key from the app over its standard input needs no key
+  exchange, and AES-256-GCM with that key is enough, as
+  [imclaren/SwiftPollManager](https://github.com/imclaren/SwiftPollManager)
+  shows.
 
 ## Installation
 
-    go get github.com/imclaren/keyexchange
+    go get github.com/imclaren/keyexchange/v2
 
-The library requires Go 1.20 or later.
+The module requires Go 1.26 or later. A program that must run on macOS 12
+must be built with Go 1.26, because Go 1.27 and later need macOS 13. Its
+`go.mod` must therefore name Go 1.26. `go mod init`, run with a later Go,
+writes that later version, and Go 1.26 then refuses to build the module.
+The following commands set the version and build a program for both kinds
+of Mac. They were run in a new module, and `otool -l` gave `minos 12.0`
+for both programs.
+
+    go mod edit -go=1.26.0
+    GOTOOLCHAIN=go1.26.11 GOOS=darwin GOARCH=amd64 go build -o program-amd64 .
+    GOTOOLCHAIN=go1.26.11 GOOS=darwin GOARCH=arm64 go build -o program-arm64 .
+
+Version 1, at the module path `github.com/imclaren/keyexchange` in the
+root folder, is an earlier design that agrees its keys with elliptic curves
+alone and is not post-quantum. It is kept unchanged for the programs that
+already use it. New code uses version 2.
 
 ## Usage
 
-The following example agrees a secret between Alice and Bob and sends a
-message from Alice to Bob. In practice each store is in a different
-program, and only the public keys and the `AEADStore` pass between them.
+The Swift app makes an X-Wing key pair and sends its public key to the Go
+program. The Go program starts a session to that key, and sends the
+encapsulated key once and then each ciphertext. The app opens the session
+with the encapsulated key and reads the messages. The following example,
+`Example` in `v2/example_test.go`, plays both parts in Go, and `go test`
+checks it.
 
 ```go
-alice, err := keyexchange.New(ecdh.X25519(), sha256.New, keyexchange.NewHKDF(), keyexchange.NewAESGCM(), "")
-bob, err := keyexchange.New(ecdh.X25519(), sha256.New, keyexchange.NewHKDF(), keyexchange.NewAESGCM(), "")
+cs := keyexchange.XWingMLKEM768X25519_SHA256_AES_GCM_256
 
-// Each side sets the other's public key, which derives the shared secret.
-err = alice.SetExternalPublicKey(bob.PublicKey())
-err = bob.SetExternalPublicKey(alice.PublicKey())
+// The recipient.
+priv, err := cs.GenerateKey()
+if err != nil {
+	panic(err)
+}
+publicKey := priv.PublicKey().Bytes() // CryptoKit's rawRepresentation.
 
-// Alice encrypts, and Bob decrypts.
-v, err := alice.Encrypt([]byte("exampleplaintext"), []byte("abc"))
-plaintext, err := bob.DecryptAEADStore(v)
+// The sender.
+pub, err := cs.NewPublicKey(publicKey)
+if err != nil {
+	panic(err)
+}
+info := []byte("example app, version 1")
+enc, sender, err := cs.NewSender(pub, info)
+if err != nil {
+	panic(err)
+}
+ciphertext, err := sender.Seal([]byte("message 1"), []byte("hello"))
+if err != nil {
+	panic(err)
+}
+
+// The recipient opens the session with the encapsulated key.
+recipient, err := cs.NewRecipient(enc, priv, info)
+if err != nil {
+	panic(err)
+}
+plaintext, err := recipient.Open([]byte("message 1"), ciphertext)
+if err != nil {
+	panic(err)
+}
+fmt.Println(string(plaintext), cs.IsPostQuantum())
+// Output: hello true
 ```
 
-`New_Curve25519_SHA256_HKDF_AESGCM` makes a store with the combination
-above, which is the one that SwiftKeyExchange and the programs that use
-these libraries share. If the other side's public key is not yet known,
-pass an empty string and call `SetExternalPublicKey` later.
-
-To send a Go value, `EncodeJSONAndEncryptToJSON` encodes it as JSON,
-encrypts it, and returns the `AEADStore` as JSON.
-`UnmarshalJSONAndDecryptFromJSONWithADCheck` reverses this. It passes the
-additional data to a function that the caller supplies, so that the caller
-can refuse the message. The following function accepts only a message
-whose timestamp is later than that of the last message accepted.
+The messages of one session must be opened in the order in which they were
+sealed. When messages may be lost or reordered, `Seal` and `Open` encrypt
+each message in a session of its own, as `ExampleCiphersuite_Seal` shows.
 
 ```go
-var latest int64
-err = bob.UnmarshalJSONAndDecryptFromJSONWithADCheck(b, &request, func(ad []byte) (bool, error) {
-    ok, ts, err := keyexchange.AuthTimestamp(ad, latest)
-    if ok {
-        latest = ts
-    }
-    return ok, err
-})
+message, err := cs.Seal(priv.PublicKey(), []byte("info"), []byte("one message"))
+plaintext, err := cs.Open(priv, []byte("info"), message)
 ```
 
-The sending side makes the timestamp with `CurrentTimestampBytes`.
-
-`PublicKeyPEM` and `PrivateKeyPEM` write the keys in PEM blocks, which a
-program can print for its parent process to read. The function
-`PEMSearchString` in SwiftKeyExchange finds the public key in such output.
-
-The functions with `WithPrivateKey` or `WithNonces` in their names take
-fixed keys or nonces. They exist for tests and must not be used otherwise.
-
-Complete examples are in `example_test.go`, and `go test` runs them.
+The Swift side of the same exchange is the example in SwiftKeyExchange's
+README.
 
 ## Testing
 
-Run every test, including the examples, with the following command.
+Check and test the module, including the examples, with the following
+commands, from the `v2` folder. The third command runs the tests with
+Go 1.26.11, the version for macOS 12.
 
+    go vet ./...
     go test ./...
+    GOTOOLCHAIN=go1.26.11 go test ./...
 
-The tests check fixed keys, nonces and ciphertexts that the tests of
-SwiftKeyExchange also check, so that a change which breaks compatibility
-between the two libraries fails here. They cover Curve25519 with SHA-256,
-SHA-384 and SHA-512, and a P-256 key pair whose public keys are given in
-both the Go form and the CryptoKit form. The following command also runs
-them with the race detector, which checks the concurrent use of a `Store`.
+The tests check the size of each kind of key, sessions in both directions,
+exported secrets, single messages, that a session refuses a message out of
+order, and that the KEMs that CryptoKit does not offer are refused.
+`TestCryptoKitMessages` opens messages that CryptoKit encrypted with each
+of its five named ciphersuites, and checks that CryptoKit's private keys
+give the same public keys in Go and that the exported secrets match. The
+messages are in `testdata/cryptokit.json`. The following commands write
+them again, with new keys, and need macOS 26 or later.
 
-    go test -race ./...
+    swiftc testdata/cryptokit-fixtures.swift -o /tmp/cryptokit-fixtures
+    /tmp/cryptokit-fixtures testdata/cryptokit.json
+
+The tests of SwiftKeyExchange check the other direction, and `swiftbridge`,
+with every combination of KEM, KDF and AEAD. The module has no fuzz tests
+and no benchmarks.
 
 ## Limitations
 
-- **The public keys are not authenticated.** The channel by which the keys
-  are exchanged decides the security of every message (see
-  [When to use it and when not to](#when-to-use-it-and-when-not-to)).
-- **Replayed messages are accepted unless the caller checks them.** `Store`
-  keeps no record of the messages that it has opened. The caller must check
-  the additional data, for example with `AuthTimestamp`.
-- **`AuthTimestamp` allows only 50 milliseconds.** It refuses a timestamp
-  that is more than 50 milliseconds before or after the local clock, so the
-  two sides must share a clock, as processes on one machine do, and deliver
-  each message promptly. It also prints each refusal to standard output.
-- **A `Store` is safe for concurrent use only with a stateless KDF.**
-  `Encrypt` and `Decrypt` may be called from several goroutines when the
-  KDF implements `SizedKDF`, as `HKDF` does. A KDF of the caller's own that
-  does not implement it is called through `DeriveKey`, and its safety is
-  the caller's concern. The methods `Reader`, `DeriveKey` and `Next` of
-  `HKDF` keep state, so one `HKDF` must not be used through them from more
-  than one goroutine at a time.
-- **The PEM blocks hold raw keys.** They contain the key bytes, not the
-  PKIX or PKCS #8 structures that tools such as OpenSSL expect.
-- **Errors carry little detail.** A failed decryption returns `ErrDecrypt`
-  whatever the cause.
-- **There is no audit.** The author has been as conservative as possible
-  and uses no third-party cryptography, but the library is used at the
-  user's own risk, and the author accepts no liability for its use.
-  Versions follow SemVer where possible, but a security problem, or the
-  weakening of a cipher over time, may require an incompatible change.
-
-To report a security problem, open a GitHub issue that proposes a secure
-way to communicate, such as email. Do not describe the problem in the
-issue.
+- **Nothing has been run on macOS 12 itself, or as Intel code.** The tests
+  ran with Go 1.26.11 and Go 1.27.1 on an Apple-silicon Mac with macOS 27.
+  The Intel builds were checked only with `otool`, which gives
+  `minos 12.0`, because the Mac has no Rosetta.
+- **Builds for macOS 12 depend on Go 1.26.** When Go 1.28 is released, Go
+  1.26 no longer receives security fixes, and macOS 12 cannot run a later
+  Go. A program for macOS 12 then runs on a Go without security fixes.
+- **There are no post-quantum signatures on macOS 12.** `crypto/mldsa`
+  needs Go 1.27, which does not run on macOS 12, and CryptoKit has ML-DSA
+  only from macOS 26. A program on macOS 12 can sign only with ECDSA or
+  Ed25519, which a quantum computer could forge.
+- **Only CryptoKit's KEMs are accepted.** `Ciphersuite.Parts` refuses the
+  other KEMs of `crypto/hpke`, such as ML-KEM-768 alone, because a Swift app
+  could not use them.
+- **HPKE has only its base mode.** The Go standard library has no
+  pre-shared-key or authenticated mode, so HPKE does not prove who sent a
+  message.
+- **The messages of one session must be opened in order.** A lost or
+  reordered message makes every later one fail, unless each message is sent
+  with `Seal` in a session of its own, which adds 1120 bytes to each
+  message with X-Wing.
+- **Version 1 is not post-quantum.** Programs that still use
+  `github.com/imclaren/keyexchange` agree their keys with elliptic curves
+  alone, and their recorded messages could be read by a future quantum
+  computer.
 
 ## Format
 
-An encrypted message, an `AEADStore`, is sent as JSON with the following
-fields. Each value is a byte string in standard base64.
+Keys and messages are those of RFC 9180 and of CryptoKit, so that either
+side may be CryptoKit, SwiftKeyExchange or Go's `crypto/hpke`.
 
-| Field | Content |
-| --- | --- |
-| `KDFNonce` | the HKDF salt, random, as long as the hash's digest (32 bytes for SHA-256) |
-| `Ciphertext` | the AEAD nonce, then the sealed message, then the 16-byte tag |
-| `AEADNonce` | the AEAD nonce, 12 bytes, random |
-| `AdditionalData` | the additional data, authenticated but not encrypted |
+- An X-Wing public key is 1216 bytes, CryptoKit's `rawRepresentation`. Its
+  private key is a 32-byte seed, CryptoKit's `seedRepresentation`. Its
+  encapsulated key is 1120 bytes.
+- A NIST-curve public key is its X9.63 form, CryptoKit's
+  `x963Representation`, and its private key is CryptoKit's
+  `rawRepresentation`. An X25519 key of either kind is its 32 bytes.
+- A ciphertext is the AEAD output, the encrypted message followed by its
+  16-byte tag.
+- `Seal` returns the encapsulated key followed by the ciphertext.
 
-The key of each message is derived by HKDF with the store's hash. The input
-key is the ECDH shared secret, the salt is `KDFNonce` and the info is
-`AdditionalData`. The key has the size that the cipher requires, which is
-32 bytes for both AES-GCM (so AES-256) and ChaCha20-Poly1305. For SHA-256
-this is also the size of the hash's digest, so messages are the same as in
-earlier versions. For SHA-384 and SHA-512, the key is the first 32 bytes of
-the HKDF output. Earlier versions derived a key of 48 or 64 bytes for those
-two hashes, which neither cipher accepts, so no message made with them
-exists. A cipher of the caller's own that does not implement `KeySizer`
-receives a key as long as the hash's digest. The message is sealed with
-that key, the AEAD nonce and the additional data.
-
-Public and private keys are passed as the standard base64 encoding of the
-raw key bytes, which for Curve25519 are 32 bytes each. For the NIST curves,
-`PublicKey` writes the uncompressed form, which starts with the byte 0x04
-(65 bytes for P-256). CryptoKit's raw representation leaves that byte out
-(64 bytes for P-256). `SetExternalPublicKey` accepts either form, and
-SwiftKeyExchange does the same, so each side may keep sending the form that
-it sends now. SwiftKeyExchange
-writes `KeyExchangeAEADStore` with the same field names and encodings.
+The identifiers are those of RFC 9180, with X-Wing as KEM `0x647a`.
 
 ## Licence
 
-The library is released under the MIT licence. The terms are in
+The module is released under the MIT licence. The terms are in
 [LICENSE](LICENSE).
