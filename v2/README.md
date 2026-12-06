@@ -193,10 +193,6 @@ and no benchmarks.
 
 ## Limitations
 
-- **Nothing has been run on macOS 12 itself, or as Intel code.** The tests
-  ran with Go 1.26.11 and Go 1.27.1 on an Apple-silicon Mac with macOS 27.
-  The Intel builds were checked only with `otool`, which gives
-  `minos 12.0`, because the Mac has no Rosetta.
 - **Builds for macOS 12 depend on Go 1.26.** When Go 1.28 is released, Go
   1.26 no longer receives security fixes, and macOS 12 cannot run a later
   Go. A program for macOS 12 then runs on a Go without security fixes.
