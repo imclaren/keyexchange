@@ -11,6 +11,20 @@ mirrors the Swift library
 [imclaren/SwiftKeyExchange](https://github.com/imclaren/SwiftKeyExchange),
 and the two libraries test the same keys, nonces and results.
 
+> **For new apps, use [vero](https://github.com/imclaren/vero) instead.**
+> vero's native front end talks to its Go worker over a pipe, so the
+> messages never leave the two processes and need no encryption. This
+> library is maintained as an example of how a Go program and a Swift app
+> can encrypt their messages post-quantum on macOS 12, for older Macs that
+> cannot update further.
+>
+> **The post-quantum version is [version 2](v2/README.md),**
+> `github.com/imclaren/keyexchange/v2`, which uses HPKE with X-Wing from the
+> Go standard library. The version described below agrees its keys with
+> elliptic curves, which a quantum computer could break, so that messages
+> recorded today could be read later. It is kept unchanged for the programs
+> that already use it, and new code should use version 2.
+
 ## Purpose
 
 A Go program and a Swift app that talk over an unencrypted channel, such as
@@ -78,8 +92,11 @@ SwiftStreamManager, requires that some messages can be lost.
 `HPKEStore` in this library is an experiment in the same direction. It
 derives a sequence of keys from one HKDF stream in each direction, so the
 two sides must stay in step. It is not RFC 9180 HPKE, and SwiftKeyExchange
-has no counterpart to it. If the situation above changes, HPKE may be added
-to this library and to SwiftKeyExchange.
+has no counterpart to it.
+
+Both CryptoKit and the Go standard library now have HPKE, and version 2 of
+this library and of SwiftKeyExchange uses it. A channel that loses
+messages sends each message in an HPKE session of its own.
 
 ## Installation
 
