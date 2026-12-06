@@ -2,6 +2,14 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/imclaren/keyexchange/v2.svg)](https://pkg.go.dev/github.com/imclaren/keyexchange/v2)
 
+keyexchange is a Go module with which a Go program and a Swift app on
+macOS 12 to macOS 15 encrypt the messages that they exchange with
+post-quantum HPKE (RFC 9180). It is a thin layer over the Go standard
+library's `crypto/hpke` and does no cryptography of its own. Its Swift counterpart is
+[imclaren/SwiftKeyExchange](https://github.com/imclaren/SwiftKeyExchange),
+and the two produce the same keys and messages. The module path is
+`github.com/imclaren/keyexchange/v2`, and its code is in the `v2` folder.
+
 > **Designed for code that must run on macOS 12 and later, up to the
 > versions before macOS 26.** Apple ended macOS updates for many Intel Macs
 > at macOS 12, so an app that supports those Macs must run on macOS 12, 13,
@@ -16,14 +24,6 @@
 > `crypto/hpke` directly.** On macOS 26 and later, CryptoKit has X-Wing
 > itself, and the Go program can use `crypto/hpke` directly with the same
 > suite, `XWingMLKEM768X25519_SHA256_AES_GCM_256`.
-
-keyexchange is a Go module with which a Go program and a Swift app on
-macOS 12 to macOS 15 encrypt the messages that they exchange with
-post-quantum HPKE (RFC 9180). It is a thin layer over the Go standard library's `crypto/hpke`
-and does no cryptography of its own. Its Swift counterpart is
-[imclaren/SwiftKeyExchange](https://github.com/imclaren/SwiftKeyExchange),
-and the two produce the same keys and messages. The module path is
-`github.com/imclaren/keyexchange/v2`, and its code is in the `v2` folder.
 
 > **For new apps, use [vero](https://github.com/imclaren/vero) instead.**
 > vero's native front end talks to its Go worker over a pipe, so the
