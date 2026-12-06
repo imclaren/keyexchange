@@ -114,7 +114,10 @@ with every combination of KEM, KDF and AEAD.
   message makes every later one fail, unless each message is sent with
   `Seal` in a session of its own.
 - **Builds for macOS 12 depend on Go 1.26.** When Go 1.28 is released, Go
-  1.26 no longer receives security fixes.
+  1.26 no longer receives security fixes, and macOS 12 cannot run a later
+  Go.
+- **Nothing has been run on macOS 12 itself, or as Intel code.** The tests
+  ran with Go 1.26.11 and Go 1.27.1 on an Apple-silicon Mac with macOS 27.
 
 ## Format
 
