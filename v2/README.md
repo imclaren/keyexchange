@@ -2,27 +2,34 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/imclaren/keyexchange/v2.svg)](https://pkg.go.dev/github.com/imclaren/keyexchange/v2)
 
+> **Designed for code that must run on macOS 12 and later, up to the
+> versions before macOS 26.** Apple ended macOS updates for many Intel Macs
+> at macOS 12, so an app that supports those Macs must run on macOS 12, 13,
+> 14 and 15. On those versions, Apple's CryptoKit has no post-quantum
+> algorithm, and on macOS 12 and 13 it has no HPKE either. Go 1.26 is the
+> last Go that runs on macOS 12. This module and SwiftKeyExchange give a
+> Swift app and a Go program on those versions the same post-quantum
+> encryption, X-Wing in HPKE, that CryptoKit has from macOS 26, and the
+> same code continues to work on macOS 26 and later.
+>
+> **For code that needs only macOS 26 or later, use CryptoKit and
+> `crypto/hpke` directly.** On macOS 26 and later, CryptoKit has X-Wing
+> itself, and the Go program can use `crypto/hpke` directly with the same
+> suite, `XWingMLKEM768X25519_SHA256_AES_GCM_256`.
+
 keyexchange is a Go module with which a Go program and a Swift app on
-macOS 12 encrypt the messages that they exchange with post-quantum HPKE
-(RFC 9180). It is a thin layer over the Go standard library's `crypto/hpke`
+macOS 12 to macOS 15 encrypt the messages that they exchange with
+post-quantum HPKE (RFC 9180). It is a thin layer over the Go standard library's `crypto/hpke`
 and does no cryptography of its own. Its Swift counterpart is
 [imclaren/SwiftKeyExchange](https://github.com/imclaren/SwiftKeyExchange),
 and the two produce the same keys and messages. The module path is
 `github.com/imclaren/keyexchange/v2`.
 
-> **Designed for macOS 12, for older Intel Macs that cannot be upgraded
-> past it.** Apple ended macOS updates for many Intel Macs at macOS 12. On
-> macOS 12, Apple's CryptoKit has no HPKE and no post-quantum algorithm,
-> and Go 1.26 is the last Go that runs there. This module and
-> SwiftKeyExchange give a Swift app and a Go program on such a Mac the same
-> post-quantum encryption, X-Wing in HPKE, that CryptoKit has only from
-> macOS 26.
->
 > **For new apps, use [vero](https://github.com/imclaren/vero) instead.**
 > vero's native front end talks to its Go worker over a pipe, so the
 > messages never leave the two processes and need no encryption. This
 > module is maintained as an example of post-quantum encryption between a
-> Go program and a Swift app on macOS 12.
+> Go program and a Swift app on macOS 12 to macOS 15.
 
 ## Purpose
 
